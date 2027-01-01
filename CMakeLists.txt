@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.22.1)
 
-project(campello_llm VERSION 0.3.0)
+project(campello_llm VERSION 0.4.0)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -34,7 +34,7 @@ set(BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
 FetchContent_Declare(
     campello_nn
     GIT_REPOSITORY https://github.com/rusoleal/campello_nn.git
-    GIT_TAG v0.6.0
+    GIT_TAG v0.6.1
 )
 
 # campello_weights: the safetensors and GGUF readers, and a JSON parser.

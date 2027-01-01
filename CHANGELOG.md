@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0] - 2027-01-01
+
 ### Added
 - LLaMA models: batched prefill. `buildLlamaPrefillGraph()` runs the prompt in one dispatch and seeds
   the decode graph's KV cache; `Model::generate()` skips it when memory is short.
@@ -16,12 +18,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   [campello_weights](https://github.com/rusoleal/campello_weights) 0.1.0, a new dependency. Their headers
   here (`gguf_reader.hpp`, `safetensors_reader.hpp`, `weights_file.hpp`) forward to it, so code that
   uses them compiles as before.
-- `campello_nn` 0.6.0 (was 0.5.0). The prefill and decode graphs can share their weights' GPU memory.
+- `campello_nn` 0.6.1 (was 0.5.0). The prefill and decode graphs can share their weights' GPU memory.
 - Graph cache files are named by device type. A cache made for one backend was used by another, up to
   8x slower on the CPU. Caches with the old names aren't read any more and can be deleted.
 
 ### Fixed
 - `cli_chat` opens single-file GGUF models.
+- Windows: LLaMA models with unquantized weights work with DirectML, and release builds for ARM compile.
+- CI runs the tests on Windows; until now, it only built them.
 
 ## [0.3.0] - 2026-07-12
 
