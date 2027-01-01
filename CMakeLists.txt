@@ -34,7 +34,7 @@ set(BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
 FetchContent_Declare(
     campello_nn
     GIT_REPOSITORY https://github.com/rusoleal/campello_nn.git
-    GIT_TAG v0.5.0
+    GIT_TAG v0.6.0
 )
 FetchContent_MakeAvailable(campello_nn)
 
