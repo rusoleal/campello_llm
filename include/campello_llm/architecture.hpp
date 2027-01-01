@@ -13,6 +13,11 @@
 
 #include <campello_llm/weights_file.hpp>
 
+namespace systems::leal::campello_weights
+{
+    class GgufFile;
+}
+
 namespace systems::leal::campello_llm
 {
 
@@ -69,7 +74,7 @@ namespace systems::leal::campello_llm
      */
     LlamaConfig loadLlamaConfigFromFile(const std::string &path);
 
-    class GgufFile; // Forward declaration for the GGUF config reader below.
+    using campello_weights::GgufFile; // Only declared, above.
 
     /**
      * @brief Parses a `LlamaConfig` from GGUF metadata keys (`llama.block_count`,

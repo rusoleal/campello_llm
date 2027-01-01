@@ -12,6 +12,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the decode graph's KV cache; `Model::generate()` skips it when memory is short.
 
 ### Changed
+- The safetensors and GGUF readers and the JSON parser moved to
+  [campello_weights](https://github.com/rusoleal/campello_weights) 0.1.0, a new dependency. Their headers
+  here (`gguf_reader.hpp`, `safetensors_reader.hpp`, `weights_file.hpp`) forward to it, so code that
+  uses them compiles as before.
 - `campello_nn` 0.6.0 (was 0.5.0). The prefill and decode graphs can share their weights' GPU memory.
 - Graph cache files are named by device type. A cache made for one backend was used by another, up to
   8x slower on the CPU. Caches with the old names aren't read any more and can be deleted.
