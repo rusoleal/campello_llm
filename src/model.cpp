@@ -24,6 +24,10 @@
 #include <mach/mach.h>
 #include <mach/mach_host.h>
 #elif defined(_WIN32)
+// Without it, windows.h defines min and max as macros and breaks std::min/max.
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include <windows.h>
 #else
 #include <fstream>
