@@ -1,5 +1,6 @@
 #include "weight_loading.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <stdexcept>
