@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <numeric>
+#include <optional>
 #include <random>
 #include <stdexcept>
 #include <string>
@@ -18,6 +19,15 @@
 
 #include "architecture/weight_loading.hpp"
 #include "gguf/gguf_model_loader.hpp"
+
+#if defined(__APPLE__)
+#include <mach/mach.h>
+#include <mach/mach_host.h>
+#elif defined(_WIN32)
+#include <windows.h>
+#else
+#include <fstream>
+#endif
 
 namespace cnn = systems::leal::campello_nn;
 namespace fs = std::filesystem;
@@ -33,12 +43,55 @@ namespace
         return directory + "/" + fileName;
     }
 
-    // Sibling cache file, keyed by maxSequenceLength since that's baked into the
-    // decode graph's cache-tensor shapes -- a different maxSequenceLength is a
-    // structurally different graph, not just a different runtime parameter.
-    std::string graphCachePath(const std::string &directory, std::int64_t maxSequenceLength)
+    // Short filename tag identifying which of buildLlamaDecodeGraph()'s two
+    // structurally-different attention code paths a graph was built with --
+    // `Cpu`/`GpuGeneric` take the compact gqaMatMul() path, everything else
+    // (including `Default`, since Context::deviceType() returns the literal
+    // requested descriptor, not whatever concrete backend "auto" resolved to)
+    // takes the repeatKvHeads()-materializing path meant for MPSGraph/DirectML.
+    // Without this tag, a cache built under one backend was silently reused by
+    // a later run requesting a different backend (same GGUF path + capacity),
+    // loading a graph shaped for the wrong device -- functionally correct
+    // (both paths compute the same result) but up to 8x slower on CPU, since
+    // the materializing path scales its Concat/Transpose/Slice cost with the
+    // full cached context length regardless of how little of it is filled.
+    const char *deviceTypeCacheTag(cnn::DeviceType deviceType)
     {
-        return joinPath(directory, ("campello_llm_decode_graph." + std::to_string(maxSequenceLength) + ".cache").c_str());
+        switch (deviceType)
+        {
+        case cnn::DeviceType::Cpu:
+            return "cpu";
+        case cnn::DeviceType::Gpu:
+            return "gpu";
+        case cnn::DeviceType::Npu:
+            return "npu";
+        case cnn::DeviceType::GpuGeneric:
+            return "gpugeneric";
+        case cnn::DeviceType::Default:
+            return "default";
+        }
+        return "unknown";
+    }
+
+    // Sibling cache file, keyed by maxSequenceLength (baked into the decode
+    // graph's cache-tensor shapes -- a different maxSequenceLength is a
+    // structurally different graph, not just a different runtime parameter)
+    // and by deviceType (see deviceTypeCacheTag()'s doc comment above).
+    std::string graphCachePath(const std::string &directory, std::int64_t maxSequenceLength, cnn::DeviceType deviceType)
+    {
+        return joinPath(directory, ("campello_llm_decode_graph." + std::to_string(maxSequenceLength) + "." +
+                                     deviceTypeCacheTag(deviceType) + ".cache")
+                                        .c_str());
+    }
+
+    // Same idea as graphCachePath(), for buildLlamaPrefillGraph() -- a distinct
+    // file name prefix so it never collides with (or gets mistaken for) a
+    // decode-graph cache at the same numeric capacity.
+    std::string prefillGraphCachePath(const std::string &directory, std::int64_t chunkCapacity, cnn::DeviceType deviceType)
+    {
+        return joinPath(directory, ("campello_llm_prefill_graph." + std::to_string(chunkCapacity) + "." +
+                                     deviceTypeCacheTag(deviceType) + ".cache")
+                                        .c_str());
     }
 
     // A cache is only trusted if it's at least as new as both the weights and the
@@ -169,9 +222,84 @@ namespace systems::leal::campello_llm
             return -1;
         }
 
-        std::string ggufGraphCachePath(const std::string &ggufPath, std::int64_t maxSequenceLength)
+        // See graphCachePath()/deviceTypeCacheTag()'s doc comment (anonymous
+        // namespace above): keyed by deviceType too, not just maxSequenceLength.
+        std::string ggufGraphCachePath(const std::string &ggufPath, std::int64_t maxSequenceLength, cnn::DeviceType deviceType)
         {
-            return ggufPath + ".campello_llm_decode_graph." + std::to_string(maxSequenceLength) + ".cache";
+            return ggufPath + ".campello_llm_decode_graph." + std::to_string(maxSequenceLength) + "." +
+                   deviceTypeCacheTag(deviceType) + ".cache";
+        }
+
+        // See prefillGraphCachePath()'s doc comment.
+        std::string ggufPrefillGraphCachePath(const std::string &ggufPath, std::int64_t chunkCapacity, cnn::DeviceType deviceType)
+        {
+            return ggufPath + ".campello_llm_prefill_graph." + std::to_string(chunkCapacity) + "." +
+                   deviceTypeCacheTag(deviceType) + ".cache";
+        }
+
+        // Best-effort estimate of currently-reclaimable physical memory (roughly
+        // "how much could I allocate right now without swapping"), or nullopt if
+        // this platform isn't supported -- used only to decide whether it's safe
+        // to attempt batched prefill's transient second graph (see
+        // dispatchPrefillBatch()'s doc comment / the memory investigation this
+        // followed up on: a real, repeatedly-reproduced near-OOM on a
+        // memory-constrained machine, not a hypothetical concern). Deliberately
+        // conservative in the "can't tell" direction: an unknown result doesn't
+        // block batched prefill (see its call site), it just means this
+        // particular safety net isn't available on this platform.
+        std::optional<std::uint64_t> availableMemoryBytes()
+        {
+#if defined(__APPLE__)
+            vm_size_t pageSize = 0;
+            if (host_page_size(mach_host_self(), &pageSize) != KERN_SUCCESS)
+            {
+                return std::nullopt;
+            }
+            vm_statistics64_data_t stats;
+            mach_msg_type_number_t count = HOST_VM_INFO64_COUNT;
+            if (host_statistics64(mach_host_self(), HOST_VM_INFO64, (host_info64_t)&stats, &count) != KERN_SUCCESS)
+            {
+                return std::nullopt;
+            }
+            // free + speculative only -- deliberately NOT including inactive
+            // pages. inactive pages are reclaimable in principle, but reclaiming
+            // them under real pressure isn't instant or free (I/O to re-fault
+            // evicted file-backed pages, latency, contributing to exactly the
+            // kind of thrash this check exists to avoid) -- measured directly
+            // against `top`'s "unused" figure (the signal this project's own
+            // manual memory-safety watchdogs were built around and repeatedly
+            // used to catch real near-OOM situations this session): including
+            // inactive pages here reported ~5.6GB "available" at a moment `top`
+            // showed only ~2.0GB unused, which would have been actively unsafe
+            // to trust for this specific check.
+            std::uint64_t availablePages =
+                static_cast<std::uint64_t>(stats.free_count) + static_cast<std::uint64_t>(stats.speculative_count);
+            return availablePages * static_cast<std::uint64_t>(pageSize);
+#elif defined(_WIN32)
+            MEMORYSTATUSEX status;
+            status.dwLength = sizeof(status);
+            if (!GlobalMemoryStatusEx(&status))
+            {
+                return std::nullopt;
+            }
+            return static_cast<std::uint64_t>(status.ullAvailPhys);
+#else
+            // Linux: /proc/meminfo's MemAvailable is the documented "how much can
+            // be allocated without swapping" figure (accounts for reclaimable
+            // page cache/slab, unlike MemFree alone).
+            std::ifstream meminfo("/proc/meminfo");
+            std::string key;
+            std::uint64_t valueKb = 0;
+            std::string unit;
+            while (meminfo >> key >> valueKb >> unit)
+            {
+                if (key == "MemAvailable:")
+                {
+                    return valueKb * 1024ull;
+                }
+            }
+            return std::nullopt;
+#endif
         }
 
         // The initial KV-cache/decode-graph capacity a freshly loaded Model starts at,
@@ -196,7 +324,7 @@ namespace systems::leal::campello_llm
                                                             const std::string &path, const LlamaConfig &config,
                                                             std::int64_t capacity)
         {
-            std::string cachePath = ggufGraphCachePath(path, capacity);
+            std::string cachePath = ggufGraphCachePath(path, capacity, context->deviceType());
             if (isGraphCacheFresh(cachePath, path, path))
             {
                 try
@@ -235,6 +363,47 @@ namespace systems::leal::campello_llm
             return result;
         }
 
+        // Same as buildOrLoadGgufDecodeGraph(), for buildLlamaPrefillGraph() -- see
+        // that function's doc comment for why this is always a separate, transient
+        // build/load rather than something Model retains, unlike the decode graph.
+        ArchitectureGraphResult buildOrLoadGgufPrefillGraph(std::shared_ptr<cnn::Context> context,
+                                                             const std::string &path, const LlamaConfig &config,
+                                                             std::int64_t chunkCapacity)
+        {
+            std::string cachePath = ggufPrefillGraphCachePath(path, chunkCapacity, context->deviceType());
+            if (isGraphCacheFresh(cachePath, path, path))
+            {
+                try
+                {
+                    cnn::GraphCacheResult cached = cnn::loadGraphFromFile(context, cachePath);
+                    ArchitectureGraphResult result;
+                    result.graph = cached.graph;
+                    result.inputs = std::move(cached.inputs);
+                    result.outputs = std::move(cached.outputs);
+                    return result;
+                }
+                catch (const std::exception &)
+                {
+                    // Corrupt/truncated/incompatible-version cache: fall back to building fresh.
+                }
+            }
+
+            auto gguf = loadGgufFromFile(path);
+            GgufWeightsAdapter weights(*gguf);
+            ArchitectureGraphResult result = buildLlamaPrefillGraph(context, weights, config, chunkCapacity);
+            try
+            {
+                cnn::saveGraphToFile(result.serializedGraph, cachePath);
+            }
+            catch (const std::exception &)
+            {
+                // Best-effort: skip caching on read-only directories.
+            }
+            result.serializedGraph.clear();
+            result.serializedGraph.shrink_to_fit();
+            return result;
+        }
+
         // Same as buildOrLoadGgufDecodeGraph(), for the HuggingFace safetensors layout.
         ArchitectureGraphResult buildOrLoadSafetensorsDecodeGraph(std::shared_ptr<cnn::Context> context,
                                                                    const std::string &directory,
@@ -242,7 +411,7 @@ namespace systems::leal::campello_llm
         {
             std::string weightsPath = joinPath(directory, "model.safetensors");
             std::string configPath = joinPath(directory, "config.json");
-            std::string cachePath = graphCachePath(directory, capacity);
+            std::string cachePath = graphCachePath(directory, capacity, context->deviceType());
             if (isGraphCacheFresh(cachePath, weightsPath, configPath))
             {
                 try
@@ -276,6 +445,46 @@ namespace systems::leal::campello_llm
             result.serializedGraph.shrink_to_fit();
             return result;
         }
+
+        // Same as buildOrLoadGgufPrefillGraph(), for the HuggingFace safetensors layout.
+        ArchitectureGraphResult buildOrLoadSafetensorsPrefillGraph(std::shared_ptr<cnn::Context> context,
+                                                                    const std::string &directory,
+                                                                    const LlamaConfig &config, std::int64_t chunkCapacity)
+        {
+            std::string weightsPath = joinPath(directory, "model.safetensors");
+            std::string configPath = joinPath(directory, "config.json");
+            std::string cachePath = prefillGraphCachePath(directory, chunkCapacity, context->deviceType());
+            if (isGraphCacheFresh(cachePath, weightsPath, configPath))
+            {
+                try
+                {
+                    cnn::GraphCacheResult cached = cnn::loadGraphFromFile(context, cachePath);
+                    ArchitectureGraphResult result;
+                    result.graph = cached.graph;
+                    result.inputs = std::move(cached.inputs);
+                    result.outputs = std::move(cached.outputs);
+                    return result;
+                }
+                catch (const std::exception &)
+                {
+                    // Corrupt cache: fall back to building fresh.
+                }
+            }
+
+            auto weights = loadSafetensorsFromFile(weightsPath);
+            ArchitectureGraphResult result = buildLlamaPrefillGraph(context, *weights, config, chunkCapacity);
+            try
+            {
+                cnn::saveGraphToFile(result.serializedGraph, cachePath);
+            }
+            catch (const std::exception &)
+            {
+                // Best-effort: skip caching on read-only directories.
+            }
+            result.serializedGraph.clear();
+            result.serializedGraph.shrink_to_fit();
+            return result;
+        }
     } // namespace
 
     std::unique_ptr<Model> Model::loadFromSafetensorsDirectory(std::shared_ptr<cnn::Context> context,
@@ -298,11 +507,19 @@ namespace systems::leal::campello_llm
         model->ropeTheta_ = config.ropeTheta;
         model->architectureName_ = "llama";
         model->eosId_ = eosTokenIdFromTokenizerConfig(*model->tokenizer_, specialTokens);
+        {
+            std::error_code ec;
+            std::uint64_t size = fs::file_size(joinPath(directory, "model.safetensors"), ec);
+            model->weightsFileSizeBytes_ = ec ? 0 : size;
+        }
 
         model->currentCapacity_ = initialCapacityFor(maxSequenceLength);
         model->graph_ = buildOrLoadSafetensorsDecodeGraph(context, directory, config, model->currentCapacity_);
         model->rebuildGraph_ = [context, directory, config](std::int64_t capacity) {
             return buildOrLoadSafetensorsDecodeGraph(context, directory, config, capacity);
+        };
+        model->buildPrefillGraph_ = [context, directory, config](std::int64_t chunkCapacity) {
+            return buildOrLoadSafetensorsPrefillGraph(context, directory, config, chunkCapacity);
         };
 
         return model;
@@ -327,13 +544,18 @@ namespace systems::leal::campello_llm
         model->ropeTheta_ = config.ropeTheta;
         model->architectureName_ = "llama";
         model->eosId_ = eosTokenIdFromGguf(*model->tokenizer_, *gguf);
+        {
+            std::error_code ec;
+            std::uint64_t size = fs::file_size(path, ec);
+            model->weightsFileSizeBytes_ = ec ? 0 : size;
+        }
 
         // Reuse the already-parsed `gguf` for the initial graph build (no need to
         // re-read the file we just read above); only later regrowth, via
         // rebuildGraph_, re-reads from disk -- see buildOrLoadGgufDecodeGraph()'s doc
         // comment for why it doesn't retain a parsed copy for that purpose instead.
         model->currentCapacity_ = initialCapacityFor(maxSequenceLength);
-        std::string initialCachePath = ggufGraphCachePath(path, model->currentCapacity_);
+        std::string initialCachePath = ggufGraphCachePath(path, model->currentCapacity_, context->deviceType());
         bool loadedFromCache = false;
         if (isGraphCacheFresh(initialCachePath, path, path))
         {
@@ -369,6 +591,9 @@ namespace systems::leal::campello_llm
         }
         model->rebuildGraph_ = [context, path, config](std::int64_t capacity) {
             return buildOrLoadGgufDecodeGraph(context, path, config, capacity);
+        };
+        model->buildPrefillGraph_ = [context, path, config](std::int64_t chunkCapacity) {
+            return buildOrLoadGgufPrefillGraph(context, path, config, chunkCapacity);
         };
 
         return model;
@@ -575,13 +800,149 @@ namespace systems::leal::campello_llm
             }
         };
 
-        // Phase A: prefill -- one dispatch per prompt token, filling the cache.
-        // logitsBuffer ends up holding the prediction for the token right after the
-        // prompt, ready for phase B's first sample.
-        for (std::int64_t pos = 0; pos < static_cast<std::int64_t>(promptLength); ++pos)
+        // Batched-prefill chunk capacity: fixed size (see buildLlamaPrefillGraph()'s
+        // doc comment for why it can't vary per call the way the decode capacity
+        // does) a prompt must fit within, in one dispatch, to use the fast path
+        // below instead of dispatchStep()'s one-token-at-a-time loop. 256 matches
+        // kInitialKvCacheCapacity's precedent; clamped so a tiny maxSequenceLength_
+        // (test fixtures) never builds a needlessly oversized prefill graph, and
+        // batching is skipped outright (kPrefillChunkCapacity < 2) rather than
+        // built for a degenerate <2-token capacity.
+        constexpr std::int64_t kMaxPrefillChunkCapacity = 256;
+        std::int64_t kPrefillChunkCapacity = std::min(kMaxPrefillChunkCapacity, maxSequenceLength_ - 1);
+
+        // Batched-prefill fast path: one dispatch processes the whole prompt (padded
+        // out to kPrefillChunkCapacity -- causal masking guarantees padding past the
+        // real prompt can never influence any real position's K/V or logits) instead
+        // of promptLength sequential single-token dispatchStep() calls. Builds a
+        // second, transient copy of buildPrefillGraph_'s graph (and therefore a
+        // second copy of every weight it binds) for the duration of this one batch;
+        // letting `prefillGraph` go out of scope before phase B frees that copy
+        // again -- see buildLlamaPrefillGraph()'s doc comment for why this can't be
+        // the same always-resident graph as the decode path.
+        auto dispatchPrefillBatch = [&]() {
+            ensureCapacityFor(static_cast<std::int64_t>(promptLength) - 1);
+
+            ArchitectureGraphResult prefillGraph = buildPrefillGraph_(kPrefillChunkCapacity);
+
+            std::vector<std::int32_t> paddedIds(static_cast<std::size_t>(kPrefillChunkCapacity), 0);
+            std::copy_n(allIds.begin(), promptLength, paddedIds.begin());
+            std::int32_t lastIndex = static_cast<std::int32_t>(promptLength) - 1;
+
+            auto prefillInputIdsTensor =
+                context_->createTensor({cnn::DataType::Int32, {kPrefillChunkCapacity}, false, true});
+            auto lastPositionIndexTensor = context_->createTensor({cnn::DataType::Int32, {1}, false, true});
+            prefillInputIdsTensor->write(paddedIds.data(), paddedIds.size() * sizeof(std::int32_t));
+            lastPositionIndexTensor->write(&lastIndex, sizeof(lastIndex));
+
+            std::unordered_map<std::string, std::shared_ptr<cnn::Tensor>> inputs = {
+                {"input_ids", prefillInputIdsTensor},
+                {"last_position_index", lastPositionIndexTensor},
+            };
+            std::unordered_map<std::string, std::shared_ptr<cnn::Tensor>> outputs = {{"logits", logitsTensor}};
+
+            std::vector<std::shared_ptr<cnn::Tensor>> kChunkTensor(static_cast<std::size_t>(numLayers_));
+            std::vector<std::shared_ptr<cnn::Tensor>> vChunkTensor(static_cast<std::size_t>(numLayers_));
+            for (std::int64_t layer = 0; layer < numLayers_; ++layer)
+            {
+                std::size_t li = static_cast<std::size_t>(layer);
+                kChunkTensor[li] = context_->createTensor(
+                    {cnn::DataType::Float32, {numKeyValueHeads_, kPrefillChunkCapacity, headDim_}, true, false});
+                vChunkTensor[li] = context_->createTensor(
+                    {cnn::DataType::Float32, {numKeyValueHeads_, kPrefillChunkCapacity, headDim_}, true, false});
+                outputs[llamaKeyCacheOutputName(layer)] = kChunkTensor[li];
+                outputs[llamaValueCacheOutputName(layer)] = vChunkTensor[li];
+            }
+
+            auto fence = context_->dispatch(*prefillGraph.graph, inputs, outputs);
+            fence->wait();
+
+            logitsTensor->read(logitsBuffer.data(), logitsBuffer.size() * sizeof(float));
+
+            std::vector<float> kvChunkBuffer(
+                static_cast<std::size_t>(numKeyValueHeads_ * kPrefillChunkCapacity * headDim_));
+            for (std::int64_t layer = 0; layer < numLayers_; ++layer)
+            {
+                std::size_t li = static_cast<std::size_t>(layer);
+                kChunkTensor[li]->read(kvChunkBuffer.data(), kvChunkBuffer.size() * sizeof(float));
+                for (std::int64_t h = 0; h < numKeyValueHeads_; ++h)
+                {
+                    std::copy_n(kvChunkBuffer.begin() + static_cast<std::ptrdiff_t>(h * kPrefillChunkCapacity * headDim_),
+                                promptLength * static_cast<std::size_t>(headDim_),
+                                kCache[li].begin() + static_cast<std::ptrdiff_t>(h * capacity * headDim_));
+                }
+                vChunkTensor[li]->read(kvChunkBuffer.data(), kvChunkBuffer.size() * sizeof(float));
+                for (std::int64_t h = 0; h < numKeyValueHeads_; ++h)
+                {
+                    std::copy_n(kvChunkBuffer.begin() + static_cast<std::ptrdiff_t>(h * kPrefillChunkCapacity * headDim_),
+                                promptLength * static_cast<std::size_t>(headDim_),
+                                vCache[li].begin() + static_cast<std::ptrdiff_t>(h * capacity * headDim_));
+                }
+            }
+        };
+
+        // Batched prefill needs headroom for its transient second graph (see
+        // buildLlamaPrefillGraph()'s doc comment) on top of whatever's already
+        // resident. Skipping straight to the safe sequential path when this looks
+        // tight is far preferable to attempting it and risking an OOM, which this
+        // project hit repeatedly on a memory-constrained machine before this check
+        // existed. If either the weights file size or the platform's available-
+        // memory figure can't be determined, this safety net just isn't available
+        // -- proceed as before (fail open, not closed) rather than unconditionally
+        // disabling batched prefill wherever it can't be checked.
+        //
+        // The required-headroom estimate is device-dependent:
+        //  - GpuGeneric: the prefill graph's weight Constants now share the decode
+        //    graph's already-uploaded GPU buffers instead of uploading a second
+        //    copy (GraphBuilder::constant()'s sharedKey, wired through
+        //    weight_loading.cpp) -- confirmed by direct measurement against the
+        //    real resident decode graph to add zero extra buffers for a shared
+        //    weight. Crucially, `available` below is read *after* the decode
+        //    graph is already resident (this check runs inside generate(), which
+        //    is always called after Model::load() returns) -- so it already
+        //    reflects decode's weight cost being paid. What's left to budget for
+        //    is only the prefill graph's own non-weight buffers (per-layer
+        //    KV-cache outputs, attention/intermediate activations, all sized by
+        //    kPrefillChunkCapacity, not by the weights file): a fixed margin,
+        //    with NO weightsFileSizeBytes_ term at all -- adding one here would
+        //    double-count a cost `available` already paid for once.
+        //  - Every other device (Cpu, Mps, DirectMl): unaffected by the sharing
+        //    change above (out of scope for it -- see
+        //    campello_gpugeneric_shared_weight_buffers session notes), so still
+        //    pays for a real second copy and needs the original ~2x estimate.
+        bool memorySafeForBatchedPrefill = true;
+        if (weightsFileSizeBytes_ > 0)
         {
-            ensureCapacityFor(pos);
-            dispatchStep(allIds[static_cast<std::size_t>(pos)], pos);
+            if (auto available = availableMemoryBytes())
+            {
+                constexpr std::uint64_t kSafetyMarginBytes = 1ull << 30; // 1GB
+                constexpr std::uint64_t kGpuGenericFixedExtraBytes = 2ull << 30; // 2GB
+                std::uint64_t requiredEstimate = context_->deviceType() == cnn::DeviceType::GpuGeneric
+                    ? kGpuGenericFixedExtraBytes + kSafetyMarginBytes
+                    : weightsFileSizeBytes_ * 2 + kSafetyMarginBytes;
+                memorySafeForBatchedPrefill = (*available >= requiredEstimate);
+            }
+        }
+
+        // Phase A: prefill. Batches the whole prompt through one dispatch when it
+        // fits in kPrefillChunkCapacity (skipped for promptLength==1 -- nothing to
+        // batch); falls back to dispatchStep()'s one-token-at-a-time loop otherwise
+        // (a longer-than-chunk prompt, a model with buildPrefillGraph_ unset, or
+        // memory looking too tight for the transient second graph right now).
+        // logitsBuffer ends up holding the prediction for the token right after the
+        // prompt either way, ready for phase B's first sample.
+        if (promptLength > 1 && static_cast<std::int64_t>(promptLength) <= kPrefillChunkCapacity && buildPrefillGraph_ &&
+            memorySafeForBatchedPrefill)
+        {
+            dispatchPrefillBatch();
+        }
+        else
+        {
+            for (std::int64_t pos = 0; pos < static_cast<std::int64_t>(promptLength); ++pos)
+            {
+                ensureCapacityFor(pos);
+                dispatchStep(allIds[static_cast<std::size_t>(pos)], pos);
+            }
         }
 
         // Phase B: decode -- sample from the previous dispatch's logits, then (if

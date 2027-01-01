@@ -153,7 +153,9 @@ TEST(Model, GraphCacheRoundTripProducesIdenticalOutput)
 {
     constexpr std::int64_t maxSequenceLength = 10;
     std::string dir = writableFixtureDir();
-    std::string cachePath = dir + "/campello_llm_decode_graph." + std::to_string(maxSequenceLength) + ".cache";
+    // Cache filename is tagged with the requesting Context's DeviceType (see
+    // model.cpp's deviceTypeCacheTag()) -- both contexts below use Cpu.
+    std::string cachePath = dir + "/campello_llm_decode_graph." + std::to_string(maxSequenceLength) + ".cpu.cache";
     std::filesystem::remove(cachePath);
     ASSERT_FALSE(std::filesystem::exists(cachePath));
 
@@ -234,7 +236,9 @@ TEST(Model, CorruptGraphCacheFallsBackToBuildingFresh)
 {
     constexpr std::int64_t maxSequenceLength = 11; // dedicated, unused by other tests
     std::string dir = writableFixtureDir();
-    std::string cachePath = dir + "/campello_llm_decode_graph." + std::to_string(maxSequenceLength) + ".cache";
+    // Cache filename is tagged with the requesting Context's DeviceType (see
+    // model.cpp's deviceTypeCacheTag()) -- the context below uses Cpu.
+    std::string cachePath = dir + "/campello_llm_decode_graph." + std::to_string(maxSequenceLength) + ".cpu.cache";
 
     {
         std::ofstream out(cachePath, std::ios::binary);
@@ -254,4 +258,46 @@ TEST(Model, CorruptGraphCacheFallsBackToBuildingFresh)
     std::string generated;
     EXPECT_NO_THROW(generated = model->generate("hi", config));
     (void)generated;
+}
+
+TEST(Model, DifferentDeviceTypesUseDistinctCacheFiles)
+{
+    // Regression test for a real bug found while investigating campello's CPU
+    // decode performance: the on-disk decode-graph cache used to be keyed only
+    // by (model path, maxSequenceLength), with no backend/deviceType
+    // component, so a graph built for one DeviceType -- baking in whichever of
+    // buildLlamaDecodeGraph()'s two structurally-different attention code
+    // paths that DeviceType takes (Cpu/GpuGeneric's compact gqaMatMul() path
+    // vs. everything else's repeatKvHeads()-materializing path) -- was
+    // silently reused by a later Model::load() requesting a *different*
+    // DeviceType against the same model/capacity. Both paths compute
+    // identical results (so this was never caught by output-correctness
+    // tests), but the materializing path is up to 8x slower on CPU, since its
+    // cost scales with the full cached context length regardless of how
+    // little of it is filled. See model.cpp's deviceTypeCacheTag().
+    constexpr std::int64_t maxSequenceLength = 12; // dedicated, unused by other tests
+    std::string dir = writableFixtureDir();
+    std::string cpuCachePath = dir + "/campello_llm_decode_graph." + std::to_string(maxSequenceLength) + ".cpu.cache";
+    std::string defaultCachePath =
+        dir + "/campello_llm_decode_graph." + std::to_string(maxSequenceLength) + ".default.cache";
+    std::filesystem::remove(cpuCachePath);
+    std::filesystem::remove(defaultCachePath);
+
+    auto cpuContext = cnn::Context::create({cnn::DeviceType::Cpu});
+    auto cpuModel = Model::load(cpuContext, dir, maxSequenceLength);
+    EXPECT_TRUE(std::filesystem::exists(cpuCachePath));
+    EXPECT_FALSE(std::filesystem::exists(defaultCachePath));
+
+    auto defaultContext = cnn::Context::create({cnn::DeviceType::Default});
+    auto defaultModel = Model::load(defaultContext, dir, maxSequenceLength);
+    // Must have built (and cached) its own graph rather than silently reusing
+    // the Cpu one written above -- both files should now exist side by side.
+    EXPECT_TRUE(std::filesystem::exists(defaultCachePath));
+    EXPECT_TRUE(std::filesystem::exists(cpuCachePath));
+
+    GenerationConfig config;
+    config.maxTokens = 3;
+    config.temperature = 0.0f;
+    EXPECT_NO_THROW(cpuModel->generate("hi", config));
+    EXPECT_NO_THROW(defaultModel->generate("hi", config));
 }

@@ -123,7 +123,7 @@ namespace systems::leal::campello_llm::internal
         checkShape(name, t.shape, expectedShape);
         std::vector<float> decoded = decodeWeightToFloat32(name, t);
         return builder.constant({cnn::DataType::Float32, expectedShape, false, false}, decoded.data(),
-                                 decoded.size() * sizeof(float));
+                                 decoded.size() * sizeof(float), name);
     }
 
     cnn::Operand constantLinearWeightTransposed(cnn::GraphBuilder &builder, const WeightsFile &weights,
@@ -214,7 +214,7 @@ namespace systems::leal::campello_llm::internal
                 throw std::runtime_error("campello_llm: internal error mapping dtype for weight '" + name + "'");
             cnn::Operand raw = builder.constant(
                 {cnn::DataType::Int8, {static_cast<std::int64_t>(t.byteLength)}, false, false},
-                t.data, t.byteLength);
+                t.data, t.byteLength, name);
             return LinearWeight{raw, true, ggmlType};
         }
 
@@ -229,7 +229,7 @@ namespace systems::leal::campello_llm::internal
             }
         }
         cnn::Operand operand = builder.constant({cnn::DataType::Float32, {inDim, outDim}, false, false},
-                                                 transposed.data(), transposed.size() * sizeof(float));
+                                                 transposed.data(), transposed.size() * sizeof(float), name);
         return LinearWeight{operand, false, 0};
     }
 

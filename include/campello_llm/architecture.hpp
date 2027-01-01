@@ -168,6 +168,66 @@ namespace systems::leal::campello_llm
                                                    std::int64_t maxSequenceLength);
 
     /**
+     * @brief Builds a fixed-`chunkCapacity`, no-KV-cache-input batched prefill
+     * graph: like `buildLlamaGraph()` (one dispatch processes many tokens at
+     * once, instead of `buildLlamaDecodeGraph()`'s one-token-at-a-time loop),
+     * but additionally exposes each layer's K/V (so a caller can seed
+     * `buildLlamaDecodeGraph()`'s KV-cache from the result and continue with
+     * ordinary incremental decode), uses the same `GqaMatMul`-on-Cpu/GpuGeneric
+     * fused attention path as `buildLlamaDecodeGraph()` (not
+     * `buildLlamaGraph()`'s always-materializing `repeatKvHeads()` path), and
+     * only projects a single caller-chosen position through `lm_head` instead
+     * of every position (`lm_head` is disproportionately expensive —
+     * `vocabSize` is far larger than `hiddenSize` — so projecting all
+     * `chunkCapacity` positions when only one's logits are ever needed would
+     * waste most of the graph's FLOPs).
+     *
+     * This is always its own separate compiled graph, deliberately NOT reused
+     * with `buildLlamaDecodeGraph()`'s (per `buildLlamaDecodeGraph()`'s doc
+     * comment on why *that* graph is the only one for prefill+decode) — a
+     * second graph binds a second copy of every weight, roughly doubling
+     * resident weight memory for as long as it's kept alive. Callers should
+     * build/load this graph only for the transient duration of a single
+     * prefill dispatch, copy its outputs into their own buffers, and let it
+     * go out of scope (freeing that second weight copy) before continuing
+     * with `buildLlamaDecodeGraph()`'s incremental decode loop — see
+     * `Model::generate()`.
+     *
+     * Since a fresh prefill always starts at absolute position 0 with an
+     * empty cache (there is nothing to continue from — that's what makes this
+     * different from a `buildLlamaDecodeGraph()` KV-cache continuation), RoPE
+     * is baked in as a `chunkCapacity`-sized constant table exactly like
+     * `buildLlamaGraph()`'s, not a runtime input.
+     *
+     * Inputs: `"input_ids"` (Int32 `[chunkCapacity]` — the caller pads with
+     * any valid token id past the real prompt length; the causal mask
+     * guarantees padding past position `lastRealPosition` can never influence
+     * any real position's K/V or the gathered logits) and
+     * `"last_position_index"` (Int32 `[1]`, the 0-based index — normally
+     * `promptLength - 1` — of the position whose post-`lm_head` logits the
+     * caller actually wants).
+     *
+     * Outputs: `"logits"` (Float32 `[1, vocabSize]`, only for
+     * `last_position_index`) and per layer
+     * `llamaKeyCacheOutputName(i)`/`llamaValueCacheOutputName(i)` (Float32
+     * `[numKeyValueHeads, chunkCapacity, headDim]` — the same pre-repeat-kv
+     * K/V `buildLlamaDecodeGraph()` produces per call, batched over all
+     * `chunkCapacity` positions here instead of just the current one; only
+     * the first `lastRealPosition + 1` of them are meaningful, matching
+     * `"input_ids"`'s padding).
+     *
+     * @param chunkCapacity Fixed input length this graph is compiled for.
+     * Prompts longer than this aren't supported by a single dispatch of this
+     * graph — the caller must fall back to `buildLlamaDecodeGraph()`'s
+     * per-token loop (or, in the future, dispatch this graph repeatedly over
+     * successive chunks, not yet implemented).
+     * @throws std::runtime_error on a missing/wrong-dtype/wrong-shape weight tensor.
+     */
+    ArchitectureGraphResult buildLlamaPrefillGraph(std::shared_ptr<systems::leal::campello_nn::Context> context,
+                                                    const WeightsFile &weights, const LlamaConfig &config,
+                                                    std::int64_t chunkCapacity);
+
+    /**
      * @brief Builds a fixed-`seqLen` GPT-2-family forward pass graph: embedding
      * `gather` + learned positional embedding -> N decoder layers (`layerNorm` ->
      * MHA with causal mask and biased q/k/v/output projections -> residual ->
