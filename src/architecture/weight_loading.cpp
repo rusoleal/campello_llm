@@ -7,10 +7,12 @@
 
 #include <campello_nn/float16.hpp>
 
-#include "../gguf/gguf_dequantize.hpp"
+#include <campello_weights/dequantize.hpp>
 
 namespace systems::leal::campello_llm::internal
 {
+
+    using campello_weights::dequantizeGgufTensorToFloat32;
     namespace
     {
         const TensorInfo &findWeight(const WeightsFile &weights, const std::string &name)

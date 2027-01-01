@@ -36,7 +36,14 @@ FetchContent_Declare(
     GIT_REPOSITORY https://github.com/rusoleal/campello_nn.git
     GIT_TAG v0.6.0
 )
-FetchContent_MakeAvailable(campello_nn)
+
+# campello_weights: the safetensors and GGUF readers, and a JSON parser.
+FetchContent_Declare(
+    campello_weights
+    GIT_REPOSITORY https://github.com/rusoleal/campello_weights.git
+    GIT_TAG v0.1.0
+)
+FetchContent_MakeAvailable(campello_nn campello_weights)
 
 set(BUILD_TESTS ${CAMPELLO_LLM_BUILD_TESTS_REQUESTED} CACHE BOOL "" FORCE)
 set(BUILD_EXAMPLES ${CAMPELLO_LLM_BUILD_EXAMPLES_REQUESTED} CACHE BOOL "" FORCE)
@@ -46,10 +53,6 @@ set(BUILD_EXAMPLES ${CAMPELLO_LLM_BUILD_EXAMPLES_REQUESTED} CACHE BOOL "" FORCE)
 # ---------------------------------------------------------------------------
 set(CAMPELLO_LLM_CORE_SOURCES
     src/version.cpp
-    src/json/json_value.cpp
-    src/safetensors/safetensors_reader.cpp
-    src/gguf/gguf_reader.cpp
-    src/gguf/gguf_dequantize.cpp
     src/gguf/gguf_model_loader.cpp
     src/tokenizer/tokenizer.cpp
     src/tokenizer/tokenizer_config.cpp
@@ -73,7 +76,10 @@ target_include_directories(${PROJECT_NAME} PRIVATE
     "$<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}>"
 )
 
-target_link_libraries(${PROJECT_NAME} PUBLIC campello_nn::campello_nn)
+target_link_libraries(${PROJECT_NAME} PUBLIC
+    campello_nn::campello_nn
+    campello_weights::campello_weights
+)
 
 add_library(campello_llm::campello_llm ALIAS ${PROJECT_NAME})
 

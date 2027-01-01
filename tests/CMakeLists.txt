@@ -11,9 +11,6 @@ FetchContent_MakeAvailable(googletest)
 
 add_executable(campello_llm_tests
     test_smoke.cpp
-    test_safetensors_reader.cpp
-    test_gguf_reader.cpp
-    test_gguf_dequantize.cpp
     test_gguf_model_loader.cpp
     test_tokenizer.cpp
     test_llama_architecture.cpp

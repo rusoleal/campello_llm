@@ -9,10 +9,15 @@
 #include <utility>
 #include <vector>
 
+namespace systems::leal::campello_weights
+{
+    class GgufFile;
+}
+
 namespace systems::leal::campello_llm
 {
 
-    class GgufFile; // Forward declaration for the GGUF-backed tokenizer factory.
+    using campello_weights::GgufFile; // Only declared, above.
 
     /**
      * @brief Internal discriminator for the tokenizer flavour loaded.

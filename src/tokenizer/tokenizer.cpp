@@ -5,10 +5,10 @@
 #include <stdexcept>
 #include <unordered_set>
 
-#include "../json/json_value.hpp"
+#include <campello_weights/json.hpp>
 
 using namespace systems::leal::campello_llm;
-using namespace systems::leal::campello_llm::internal;
+using namespace systems::leal::campello_weights::json;
 
 namespace
 {
