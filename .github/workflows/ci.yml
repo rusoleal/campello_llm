@@ -5,6 +5,9 @@ on:
   push:
   pull_request:
 
+# --config and -C: Visual Studio, unlike the others, chooses the configuration when it
+# builds. Without -C, ctest finds no tests there, and says that all is well:
+# --no-tests=error is there so that it can't happen again.
 jobs:
   # ---------------------------------------------------------------------------
   # campello_llm has no platform-specific code of its own — all backend
@@ -43,7 +46,7 @@ jobs:
         run: cmake -B build -DBUILD_TESTS=ON ${{ matrix.cmake_arch }}
 
       - name: Build
-        run: cmake --build build --target campello_llm_tests
+        run: cmake --build build --config Release --target campello_llm_tests
 
       - name: Test
-        run: ctest --test-dir build --output-on-failure
+        run: ctest --test-dir build -C Release --no-tests=error --output-on-failure

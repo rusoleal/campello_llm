@@ -318,10 +318,7 @@ one at a time, but that raw whole-file buffer sits resident throughout regardles
       `maxSequenceLength`-sized KV-cache/graph they'll never fill — found to matter in practice while
       chasing real memory usage on `llama3.1_8b` inference (see `campello_nn`'s changelog for the
       `GpuGeneric`-backend side of that investigation).
-- [ ] **DirectML `RmsNorm` gap** — `campello_nn`'s DirectML backend doesn't implement `RmsNorm` yet
-      (throws clearly rather than guessing; see that project's `TODO.md` Phase 5 "Op-set prep"
-      note on `DML_MEAN_VARIANCE_NORMALIZATION1_OPERATOR_DESC`). LLaMA-style wiring (Phase 3) won't
-      run on Windows/DirectML until that's filled in on the `campello_nn` side — track as a
-      cross-repo dependency, not something to work around here.
+- [x] **DirectML `RmsNorm` gap** — `campello_nn` 0.6.1 implements it. GGML-quantized weights still don't
+      work on DirectML.
 - [ ] Library type (`STATIC` vs `SHARED`) — follow whatever `campello_nn` settles on for
       consistency, revisit if Windows symbol-export conventions matter.
