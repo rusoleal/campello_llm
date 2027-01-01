@@ -124,12 +124,12 @@ namespace systems::leal::campello_llm
 
         std::unordered_map<std::string, cnn::Operand> outputOperands = {{"logits", logits}};
         ArchitectureGraphResult result;
-        // serialize() before build() -- GraphBuilder::build() moves (rather than
-        // copies) the builder's IR into the compiled graph, so it must run last,
-        // after anything else that still needs the builder's IR intact (see
-        // campello_nn's Backend::compileGraph() doc comment).
-        result.serializedGraph = builder.serialize(outputOperands);
-        result.graph = builder.build(outputOperands);
+        // buildAndSerialize() instead of separate serialize()+build() calls --
+        // avoids an extra full copy of the IR (see GraphBuilder::serialize()'s
+        // doc comment in campello_nn).
+        auto built = builder.buildAndSerialize(outputOperands);
+        result.graph = built.graph;
+        result.serializedGraph = std::move(built.serializedGraph);
         result.inputs["input_ids"] = {cnn::DataType::Int32, {seqLen}, false, true};
         result.outputs["logits"] = {cnn::DataType::Float32, {seqLen, config.vocabSize}, true, false};
         return result;

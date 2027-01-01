@@ -21,6 +21,7 @@
 // pragmatic minimum-viable interactive example, not the final Phase 4 design.
 #include <chrono>
 #include <cstdlib>
+#include <filesystem>
 #include <iostream>
 #include <string>
 #include <unordered_map>
@@ -257,7 +258,14 @@ int main(int argc, char **argv)
     }
     auto loadEnd = Clock::now();
 
-    SpecialTokenStrings specialTokens = loadSpecialTokenStringsFromFile(args.modelDir + "/tokenizer_config.json");
+    // A .gguf single-file model has no on-disk tokenizer_config.json to read (its
+    // EOS id comes from GGUF-embedded metadata instead -- see
+    // Model::loadFromGgufFile()'s eosTokenIdFromGguf() call); only the safetensors
+    // directory layout has one. Attempting to open "<gguf path>/tokenizer_config.json"
+    // always throws for the former, so only try for a real directory.
+    SpecialTokenStrings specialTokens;
+    if (std::filesystem::is_directory(args.modelDir))
+        specialTokens = loadSpecialTokenStringsFromFile(args.modelDir + "/tokenizer_config.json");
 
     if (!args.prompt.empty())
     {

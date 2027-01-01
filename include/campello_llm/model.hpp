@@ -113,6 +113,15 @@ namespace systems::leal::campello_llm
         float ropeTheta_ = 10000.0f;
         std::string architectureName_ = "llama";
 
+        // On-disk size of the model's weight file (the .gguf file, or
+        // model.safetensors), captured once at load time -- a cheap, on-disk-size
+        // based stand-in for "roughly how much resident memory one compiled
+        // graph's worth of weight constants costs", used only to decide whether
+        // there's realistically enough headroom to attempt batched prefill's
+        // transient second graph. See generate()'s dispatchPrefillBatch() call
+        // site and availableMemoryBytes() in model.cpp.
+        std::uint64_t weightsFileSizeBytes_ = 0;
+
         // KV-cache/decode-graph capacity currently backing `graph_` (<= maxSequenceLength_).
         // Starts at a small initial bucket and only ever grows (doubling), so a Model
         // that never sees a long conversation never pays for a maxSequenceLength_-sized
@@ -127,6 +136,16 @@ namespace systems::leal::campello_llm
         // resident weight memory. Set once at load time (captures the model's path and
         // `LlamaConfig`, not the parsed weights file).
         std::function<ArchitectureGraphResult(std::int64_t)> rebuildGraph_;
+
+        // Builds (or loads from its own on-disk cache) a transient
+        // buildLlamaPrefillGraph() at a given chunk capacity -- same
+        // re-read-from-original-file convention as rebuildGraph_, for the same
+        // reason. Unlike rebuildGraph_, generate() never stores this result on
+        // `Model` -- it's built, dispatched once, and let go out of scope
+        // within a single generate() call, so the second copy of every weight
+        // it necessarily binds (see buildLlamaPrefillGraph()'s doc comment) is
+        // only ever resident transiently, not for the Model's whole lifetime.
+        std::function<ArchitectureGraphResult(std::int64_t)> buildPrefillGraph_;
     };
 
 } // namespace systems::leal::campello_llm

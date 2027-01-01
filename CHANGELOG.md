@@ -5,6 +5,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- LLaMA models: batched prefill. `buildLlamaPrefillGraph()` runs the prompt in one dispatch and seeds
+  the decode graph's KV cache; `Model::generate()` skips it when memory is short.
+
+### Changed
+- `campello_nn` 0.6.0 (was 0.5.0). The prefill and decode graphs can share their weights' GPU memory.
+- Graph cache files are named by device type. A cache made for one backend was used by another, up to
+  8x slower on the CPU. Caches with the old names aren't read any more and can be deleted.
+
+### Fixed
+- `cli_chat` opens single-file GGUF models.
+
 ## [0.3.0] - 2026-07-12
 
 ### Added
