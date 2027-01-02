@@ -11,7 +11,7 @@ TEST(Smoke, VersionIsSet)
     auto v = version();
     EXPECT_EQ(v.major, 0u);
     EXPECT_EQ(v.minor, 4u);
-    EXPECT_EQ(v.patch, 0u);
+    EXPECT_EQ(v.patch, 1u);
 }
 
 // Proves the FetchContent'd campello_nn dependency actually links and runs —

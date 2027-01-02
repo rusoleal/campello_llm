@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.1] - 2027-01-02
+
 ### Changed
 - `campello_nn` 0.7.1 (was 0.6.1), with faster float operations on the CPU, and on the GPU with Vulkan.
 
