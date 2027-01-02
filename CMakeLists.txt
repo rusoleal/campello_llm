@@ -34,7 +34,7 @@ set(BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
 FetchContent_Declare(
     campello_nn
     GIT_REPOSITORY https://github.com/rusoleal/campello_nn.git
-    GIT_TAG v0.7.0
+    GIT_TAG v0.7.1
 )
 
 # campello_weights: the safetensors and GGUF readers, and a JSON parser.

@@ -8,7 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
-- `campello_nn` 0.7.0 (was 0.6.1), with faster float operations on the CPU.
+- `campello_nn` 0.7.1 (was 0.6.1), with faster float operations on the CPU, and on the GPU with Vulkan.
+
+### Fixed
+- On Android, float models on `GpuGeneric` could give wrong results without an error, in `campello_nn` 0.7.0 and earlier.
+  GGML-quantized weights still don't work there.
 
 ## [0.4.0] - 2027-01-01
 
